@@ -872,7 +872,7 @@ ZTEST(zest_smoke, test_i2s_block_returns_itself_to_the_slab)
 #if defined(CONFIG_ZEST_FLASH_PARTITION)
 ZTEST(zest_smoke, test_flash_partition_bounds_every_access)
 {
-	zest::FlashPartition partition{ZEST_PARTITION_ID(storage_partition)};
+	zest::FlashPartition partition{PARTITION_ID(storage_partition)};
 	zassert_false(partition.is_open());
 
 	/* Every accessor reports the closed handle rather than dereferencing. */
@@ -1046,8 +1046,9 @@ ZTEST(zest_smoke, test_ble_address_formats_without_a_caller_buffer)
 		.a = {.val = {0x66, 0x55, 0x44, 0x33, 0x22, 0xC1}},
 	};
 	const zest::BleAddress address{&peer};
-	/* bt_addr_le_to_str() prints the octets most-significant first. */
-	zassert_true(address.view().starts_with("C1:22:33:44:55:66"));
+	/* bt_addr_le_to_str() prints the type prefix, then the octets
+	 * most-significant first. */
+	zassert_str_equal(address.c_str(), "R:C1:22:33:44:55:66");
 	zassert_equal(address.view().size(), std::strlen(address.c_str()));
 
 	/* A null connection has no address rather than an undefined one. */

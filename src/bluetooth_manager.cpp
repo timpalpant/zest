@@ -189,11 +189,13 @@ Result<> BluetoothManager::connect(const Peer &peer, std::chrono::milliseconds t
 		return fail(errors::invalid_argument);
 	}
 
-	std::array<char, 18> address_text{};
-	std::memcpy(address_text.data(), peer.address.data(), peer.address.size());
+	/* bt_addr_le_from_str() takes the type as a "P:" or "R:" prefix. */
+	std::array<char, 20> address_text{};
+	address_text[0] = peer.type == AddressType::public_ ? 'P' : 'R';
+	address_text[1] = ':';
+	std::memcpy(address_text.data() + 2, peer.address.data(), peer.address.size());
 	bt_addr_le_t address{};
-	const char *type = peer.type == AddressType::public_ ? "public" : "random";
-	if (bt_addr_le_from_str(address_text.data(), type, &address) != 0) {
+	if (bt_addr_le_from_str(address_text.data(), &address) != 0) {
 		return fail(errors::invalid_argument);
 	}
 	if (!bt_is_ready()) {

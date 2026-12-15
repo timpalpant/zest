@@ -64,7 +64,7 @@ struct I2sFormat {
 	/** `I2S_FMT_*` flags. */
 	i2s_fmt_t format{I2S_FMT_DATA_FORMAT_I2S};
 	/** `I2S_OPT_*` flags — clock ownership lives here. */
-	i2s_opt_t options{I2S_OPT_FRAME_CLK_MASTER | I2S_OPT_BIT_CLK_MASTER};
+	i2s_opt_t options{I2S_OPT_FRAME_CLK_CONTROLLER | I2S_OPT_BIT_CLK_CONTROLLER};
 	/**
 	 * How long a read or write may wait for the queue.
 	 *

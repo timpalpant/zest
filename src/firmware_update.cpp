@@ -14,8 +14,8 @@ namespace zest
 
 std::uint8_t FirmwareUpdate::partition_id(ImageSlot slot) noexcept
 {
-	return slot == ImageSlot::running ? ZEST_PARTITION_ID(slot0_partition)
-					  : ZEST_PARTITION_ID(slot1_partition);
+	return slot == ImageSlot::running ? PARTITION_ID(slot0_partition)
+					  : PARTITION_ID(slot1_partition);
 }
 
 Result<ImageVersion> FirmwareUpdate::version(ImageSlot slot) noexcept

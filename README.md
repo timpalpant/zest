@@ -49,7 +49,7 @@ part has a double-precision FPU.
 
 ## Requirements
 
-Zest targets Zephyr 4.4 or newer and requires the full C++ standard library:
+Zest targets Zephyr 4.5 or newer and requires the full C++ standard library:
 
 ```conf
 CONFIG_CPP=y

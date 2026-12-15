@@ -59,7 +59,7 @@ jobs:
       - name: Create a minimal Zephyr workspace
         run: |
           west init -m https://github.com/zephyrproject-rtos/zephyr \
-            --mr v4.4.2 zephyr-workspace
+            --mr v4.5.0 zephyr-workspace
           cd zephyr-workspace
           # Trim the module set to what native_sim needs. nrf_hw_models depends
           # on hal_nordic, which the filter removes, so drop it too.
@@ -146,7 +146,7 @@ jobs:
       - name: Create a Zephyr workspace with the Arm SDK
         run: |
           west init -m https://github.com/zephyrproject-rtos/zephyr \
-            --mr v4.4.2 zephyr-workspace
+            --mr v4.5.0 zephyr-workspace
           cd zephyr-workspace
           west config manifest.group-filter -- -debug,-tools,-bootloader,-babblesim
           west update --narrow -o=--depth=1

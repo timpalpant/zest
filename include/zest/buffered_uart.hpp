@@ -363,8 +363,7 @@ class BufferedUart
 		}
 		++self->stats_.interrupts;
 		/* uart_irq_update() latches the pending state for this pass; both
-		 * ready checks below are meaningless without it. Its result is not
-		 * read: Zephyr 4.4 returns an always-1 int, 4.5 returns void. */
+		 * ready checks below are meaningless without it. */
 		for (;;) {
 			uart_irq_update(device);
 			if (uart_irq_is_pending(device) == 0) {
