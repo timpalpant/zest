@@ -10,10 +10,12 @@
 
 #include <zephyr/net/socket.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace zest
 {
@@ -100,7 +102,8 @@ template <std::size_t Capacity> class Poller
 		const int milliseconds =
 			timeout == std::chrono::milliseconds::max()
 				? -1
-				: static_cast<int>(timeout.count() < 0 ? 0 : timeout.count());
+				: static_cast<int>(std::clamp<std::int64_t>(
+					  timeout.count(), 0, std::numeric_limits<int>::max()));
 
 		const int ready =
 			zsock_poll(entries_.data(), static_cast<int>(count_), milliseconds);

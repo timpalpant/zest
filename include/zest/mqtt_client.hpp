@@ -63,6 +63,9 @@ class MqttClient
 	}
 	~MqttClient() noexcept
 	{
+		/* Leave politely, so the broker does not publish the will, but without
+		 * calling a handler whose captures may be gone. */
+		handler_.reset();
 		(void)disconnect();
 	}
 	MqttClient(const MqttClient &) = delete;
@@ -70,18 +73,24 @@ class MqttClient
 	MqttClient(MqttClient &&) = delete;
 	MqttClient &operator=(MqttClient &&) = delete;
 
+	/**
+	 * Set the broker, the credentials and the event handler.
+	 *
+	 * A connection still open is dropped first, without an event to either
+	 * handler. Invalid options are refused and change nothing.
+	 */
 	template <typename F>
 	[[nodiscard]] Result<> configure(const ResolvedAddress &broker,
 					 const MqttConnectionOptions &options, F &&handler) noexcept
 	{
+		ZEST_TRY(configure_internal(broker, options));
 		handler_ = std::forward<F>(handler);
-		return configure_internal(broker, options);
+		return {};
 	}
 
 	[[nodiscard]] Result<> configure(const ResolvedAddress &broker,
 					 const MqttConnectionOptions &options) noexcept
 	{
-		handler_.reset();
 		return configure_internal(broker, options);
 	}
 
@@ -113,7 +122,9 @@ class MqttClient
 		if (!configured_) {
 			return fail(errors::permission_denied);
 		}
-		return check(mqtt_connect(&client_));
+		ZEST_TRY(check(mqtt_connect(&client_)));
+		open_ = true;
+		return {};
 	}
 
 	/**
@@ -212,12 +223,25 @@ class MqttClient
 		return check(mqtt_ping(&client_));
 	}
 
+	/**
+	 * Leave the broker and close the connection. The socket is released
+	 * whatever this returns.
+	 *
+	 * A DISCONNECT packet, which tells the broker not to publish the will, is
+	 * only possible once the broker has accepted the connection. Before that
+	 * the socket is just closed, which counts as success.
+	 */
 	[[nodiscard]] Result<> disconnect() noexcept
 	{
 		if (!configured_) {
 			return {};
 		}
 		const int rc = mqtt_disconnect(&client_, nullptr);
+		if (rc != 0) {
+			/* mqtt_disconnect() refuses before CONNACK and leaves the
+			 * socket open; the next configure() would lose track of it. */
+			abort();
+		}
 		if (rc == 0 || rc == -ENOTCONN) {
 			return {};
 		}
@@ -225,14 +249,27 @@ class MqttClient
 	}
 
 	/**
+	 * Close the connection without telling the broker, which then publishes
+	 * the will. A no-op when nothing is open.
+	 */
+	void abort() noexcept
+	{
+		(void)mqtt_abort(&client_);
+		open_ = false;
+	}
+
+	/**
 	 * The descriptor to poll for readability.
 	 *
-	 * Returns -1 before the transport is connected. Without this the caller has
+	 * Returns -1 unless a connection is open. Without this the caller has
 	 * to reach through `native_handle()` into the transport union and know which
 	 * arm is live.
 	 */
 	[[nodiscard]] int poll_fd() const noexcept
 	{
+		if (!open_) {
+			return -1;
+		}
 		switch (client_.transport.type) {
 		case MQTT_TRANSPORT_NON_SECURE:
 			return client_.transport.tcp.sock;
@@ -250,12 +287,14 @@ class MqttClient
 	 * Time until the next keepalive is due.
 	 *
 	 * Pass this straight to a poller as its timeout, so the loop wakes exactly
-	 * when it must ping and not before.
+	 * when it must ping and not before. `milliseconds::max()`, a poller's
+	 * "forever", when keepalive is disabled.
 	 */
 	[[nodiscard]] std::chrono::milliseconds keepalive_time_left() const noexcept
 	{
-		return std::chrono::milliseconds{
-			mqtt_keepalive_time_left(const_cast<mqtt_client *>(&client_))};
+		const int left = mqtt_keepalive_time_left(const_cast<mqtt_client *>(&client_));
+		return left < 0 ? std::chrono::milliseconds::max()
+				: std::chrono::milliseconds{left};
 	}
 
 	/** Next message id from the internal counter. Never returns zero. */
@@ -287,10 +326,14 @@ class MqttClient
 		    (!options.password.empty() && options.username.empty())) {
 			return fail(errors::invalid_argument);
 		}
-		if (options.keepalive < std::chrono::seconds::zero()) {
+		/* The protocol carries the interval in 16 bits. */
+		if (options.keepalive < std::chrono::seconds::zero() ||
+		    options.keepalive > std::chrono::seconds{UINT16_MAX}) {
 			return fail(errors::invalid_argument);
 		}
 
+		/* mqtt_client_init() zeroes the client, socket descriptor included. */
+		release();
 		mqtt_client_init(&client_);
 		broker_ = broker.storage;
 		copy(options.client_id, client_id_);
@@ -339,9 +382,22 @@ class MqttClient
 	static void event_callback(mqtt_client *client, const mqtt_evt *event) noexcept
 	{
 		auto *self = static_cast<MqttClient *>(client->user_data);
-		if (self != nullptr && event != nullptr && self->handler_) {
+		if (self == nullptr || event == nullptr) {
+			return;
+		}
+		if (event->type == MQTT_EVT_DISCONNECT) {
+			self->open_ = false;
+		}
+		if (self->handler_) {
 			self->handler_(*event);
 		}
+	}
+
+	/** Close without calling the handler, whose captures may be gone. */
+	void release() noexcept
+	{
+		handler_.reset();
+		abort();
 	}
 
 	mqtt_client client_{};
@@ -360,6 +416,8 @@ class MqttClient
 	EventHandler handler_{};
 	std::uint16_t message_id_{0U};
 	bool configured_{};
+	/** Whether the transport's descriptor is ours to use. */
+	bool open_{};
 };
 
 } /* namespace zest */

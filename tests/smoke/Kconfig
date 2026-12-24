@@ -2,6 +2,12 @@
 #
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+config ZEST_SMOKE_LOOPBACK
+	bool "Run the network clients against fake servers on 127.0.0.1"
+	help
+	  Deliberately without dependencies: if the network options it needs are
+	  dropped, the tests must fail to build or run, not vanish.
+
 config ZEST_SMOKE_FAKE_STATION
 	bool "Run WifiManager against a fake station driver"
 	select WIFI_USE_NATIVE_NETWORKING
