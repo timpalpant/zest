@@ -8,7 +8,9 @@
 
 #include <zest/error.hpp>
 #include <zest/function.hpp>
+#include <zest/kernel.hpp>
 #include <zest/network.hpp>
+#include <zest/poller.hpp>
 
 #include <zephyr/net/mqtt.h>
 
@@ -17,11 +19,23 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
 namespace zest
 {
+
+/**
+ * What the broker publishes on the client's behalf when the connection ends
+ * without `disconnect()`. An empty topic means no will.
+ */
+struct MqttWill {
+	std::string_view topic{};
+	std::string_view payload{};
+	mqtt_qos qos{MQTT_QOS_0_AT_MOST_ONCE};
+	bool retain{false};
+};
 
 struct MqttConnectionOptions {
 	std::string_view client_id;
@@ -29,13 +43,37 @@ struct MqttConnectionOptions {
 	std::string_view password{};
 	std::chrono::seconds keepalive{60};
 	bool clean_session{true};
+	/** Copied, like every other option. */
+	MqttWill will{};
+};
+
+/** A received payload, or as much of it as fit. */
+struct MqttPayload {
+	std::span<const std::byte> data{};
+	/** The message was longer than the buffer. */
+	bool truncated{};
+
+	[[nodiscard]] std::string_view text() const noexcept
+	{
+		return {reinterpret_cast<const char *>(data.data()), data.size()};
+	}
 };
 
 /**
  * Fixed-buffer MQTT client driven from the application's event loop.
  *
- * The loop gets what it needs directly: the pollable descriptor, the time until
- * the next keepalive is due, and a way to service both.
+ * `connect(timeout)` waits for the broker's answer and `service()` does one
+ * round of waiting, reading and keepalive, which is all a loop with nothing else
+ * to wait for needs. `MqttSession` adds reconnecting on top.
+ *
+ * The transmit buffer holds a packet's header and topic, and CONNECT whole,
+ * credentials and will included; a publish payload is sent from the caller's
+ * memory. The receive buffer holds a packet's header and topic; payloads are
+ * read separately, with `read_payload()`.
+ *
+ * A loop with several descriptors gets what it needs directly: the pollable
+ * descriptor, the time until the next keepalive is due, and a way to service
+ * both.
  *
  * ```cpp
  * zest::Poller<1> poller;
@@ -50,7 +88,8 @@ struct MqttConnectionOptions {
  * ```
  */
 template <std::size_t ReceiveBufferSize = 1024U, std::size_t TransmitBufferSize = 1024U,
-	  std::size_t MaximumCredentialLength = 64U, std::size_t MaximumSecurityTags = 4U>
+	  std::size_t MaximumCredentialLength = 64U, std::size_t MaximumSecurityTags = 4U,
+	  std::size_t MaximumWillLength = 96U>
 class MqttClient
 {
       public:
@@ -117,14 +156,176 @@ class MqttClient
 	}
 #endif
 
+	/**
+	 * Open the connection and send CONNECT, without waiting for the answer.
+	 *
+	 * Nothing can be published until the broker accepts, which `connected()`
+	 * and an `MQTT_EVT_CONNACK` event report.
+	 */
 	[[nodiscard]] Result<> connect() noexcept
 	{
 		if (!configured_) {
 			return fail(errors::permission_denied);
 		}
+		accepted_ = false;
+		connect_code_.reset();
 		ZEST_TRY(check(mqtt_connect(&client_)));
 		open_ = true;
 		return {};
+	}
+
+	/**
+	 * Connect and wait up to @p timeout for the broker to accept.
+	 *
+	 * The timeout covers the broker's answer, not the TCP connection before
+	 * it, which the network stack bounds. On failure the connection is closed.
+	 * `errors::permission_denied` means the broker answered and refused;
+	 * `connect_code()` says why.
+	 */
+	[[nodiscard]] Result<> connect(std::chrono::milliseconds timeout) noexcept
+	{
+		ZEST_TRY(connect());
+		const auto answered =
+			service_until([this]() noexcept { return connected(); }, timeout);
+		if (answered) {
+			return {};
+		}
+		abort();
+		return fail(connect_code_.value_or(0) != 0 ? errors::permission_denied
+							   : answered.error());
+	}
+
+	/** Whether the broker has accepted the connection and it is still open. */
+	[[nodiscard]] bool connected() const noexcept
+	{
+		return open_ && accepted_;
+	}
+
+	/**
+	 * The broker's answer to the latest `connect()`: zero is accepted, 4 and 5
+	 * are the MQTT 3.1.1 codes for bad credentials. Empty until it answers.
+	 */
+	[[nodiscard]] std::optional<int> connect_code() const noexcept
+	{
+		return connect_code_;
+	}
+
+	/**
+	 * One round of the event loop: wait up to @p slice for the broker, dispatch
+	 * what it sent, and send a ping if one is due.
+	 *
+	 * An error means the connection is gone. `errors::timed_out` is the
+	 * keepalive's verdict: a whole interval passed without an answer to a ping,
+	 * so the peer vanished without closing.
+	 */
+	[[nodiscard]] Result<> service(std::chrono::milliseconds slice) noexcept
+	{
+		if (!open_) {
+			return fail(errors::not_connected);
+		}
+		Poller<1> poller;
+		ZEST_TRY(poller.add(poll_fd(), PollEvent::readable));
+		const auto ready = poller.wait(std::min(slice, keepalive_time_left()));
+		if (!ready) {
+			return fail(ready.error());
+		}
+		if (*ready > 0U) {
+			/* Reading is also what turns a hangup into an error. */
+			ZEST_TRY(input());
+		}
+		if (!open_) {
+			return fail(errors::connection_reset);
+		}
+		if (!accepted_) {
+			return {}; /* no pings before CONNACK */
+		}
+		/* An answer may still be behind other packets, hence the first test. */
+		if (*ready == 0U && client_.unacked_ping > 0 &&
+		    keepalive_time_left() == std::chrono::milliseconds::zero()) {
+			abort();
+			return fail(errors::timed_out);
+		}
+		return keep_alive();
+	}
+
+	/**
+	 * Service the connection until @p done returns true, for at most
+	 * @p timeout. For waiting on a reply such as SUBACK or PUBACK.
+	 */
+	template <typename Predicate>
+	[[nodiscard]] Result<> service_until(Predicate &&done,
+					     std::chrono::milliseconds timeout) noexcept
+	{
+		const auto start = uptime();
+		while (!done()) {
+			const auto spent = uptime() - start;
+			if (spent >= timeout) {
+				return fail(errors::timed_out);
+			}
+			ZEST_TRY(service(timeout - spent));
+		}
+		return {};
+	}
+
+	/**
+	 * Read the payload of a received PUBLISH into @p buffer.
+	 *
+	 * Call it from the event handler, for every `MQTT_EVT_PUBLISH`: the payload
+	 * is still in the socket, and nothing else can be read until it is out.
+	 * All of it is consumed; what does not fit is discarded and reported as
+	 * `truncated`. An empty buffer discards the whole payload.
+	 *
+	 * A peer that stalls mid-message for longer than @p timeout is dropped.
+	 */
+	[[nodiscard]] Result<MqttPayload>
+	read_payload(const mqtt_publish_param &publish, std::span<std::byte> buffer,
+		     std::chrono::milliseconds timeout = std::chrono::seconds{10}) noexcept
+	{
+		const std::size_t total = publish.message.payload.len;
+		std::size_t consumed = 0U;
+		auto progress = uptime();
+		while (consumed < total) {
+			std::array<std::byte, 32> discard;
+			const std::span<std::byte> target = consumed < buffer.size()
+								    ? buffer.subspan(consumed)
+								    : std::span<std::byte>{discard};
+			const int rc = mqtt_read_publish_payload(
+				&client_, target.data(), std::min(target.size(), total - consumed));
+			if (rc > 0) {
+				consumed += static_cast<std::size_t>(rc);
+				progress = uptime();
+				continue;
+			}
+			if (rc != -EAGAIN) {
+				/* Zephyr has closed the connection already. */
+				return fail(rc < 0 ? Error{rc} : errors::connection_reset);
+			}
+			const auto idle = uptime() - progress;
+			if (idle >= timeout) {
+				abort();
+				return fail(errors::timed_out);
+			}
+			Poller<1> poller;
+			ZEST_TRY(poller.add(poll_fd(), PollEvent::readable));
+			if (const auto ready = poller.wait(timeout - idle); !ready) {
+				abort();
+				return fail(ready.error());
+			}
+		}
+		return MqttPayload{
+			.data = buffer.first(std::min(total, buffer.size())),
+			.truncated = total > buffer.size(),
+		};
+	}
+
+	/**
+	 * Acknowledge a QoS 1 message once it has been dealt with. The broker
+	 * sends it again, on the next connection, until this happens.
+	 */
+	[[nodiscard]] Result<> acknowledge(std::uint16_t message_id) noexcept
+	{
+		const mqtt_puback_param request{.message_id = message_id};
+		return check(mqtt_publish_qos1_ack(&client_, &request));
 	}
 
 	/**
@@ -256,6 +457,7 @@ class MqttClient
 	{
 		(void)mqtt_abort(&client_);
 		open_ = false;
+		accepted_ = false;
 	}
 
 	/**
@@ -332,6 +534,11 @@ class MqttClient
 			return fail(errors::invalid_argument);
 		}
 
+		if (options.will.topic.size() + options.will.payload.size() > will_.size() ||
+		    (options.will.topic.empty() && !options.will.payload.empty())) {
+			return fail(errors::invalid_argument);
+		}
+
 		/* mqtt_client_init() zeroes the client, socket descriptor included. */
 		release();
 		mqtt_client_init(&client_);
@@ -356,6 +563,17 @@ class MqttClient
 		client_.tx_buf_size = transmit_buffer_.size();
 		client_.keepalive = static_cast<std::uint16_t>(options.keepalive.count());
 		client_.clean_session = options.clean_session ? 1U : 0U;
+		if (const MqttWill &will = options.will; !will.topic.empty()) {
+			const auto payload =
+				std::copy(will.topic.begin(), will.topic.end(), will_.begin());
+			std::copy(will.payload.begin(), will.payload.end(), payload);
+			will_topic_ = {.topic = utf8(will_, will.topic.size()), .qos = will.qos};
+			will_message_ = {.utf8 = will_.data() + will.topic.size(),
+					 .size = static_cast<std::uint32_t>(will.payload.size())};
+			client_.will_topic = &will_topic_;
+			client_.will_message = &will_message_;
+			client_.will_retain = will.retain ? 1U : 0U;
+		}
 		client_.transport.type = MQTT_TRANSPORT_NON_SECURE;
 		client_.evt_cb = event_callback;
 		client_.user_data = this;
@@ -387,6 +605,11 @@ class MqttClient
 		}
 		if (event->type == MQTT_EVT_DISCONNECT) {
 			self->open_ = false;
+			self->accepted_ = false;
+		} else if (event->type == MQTT_EVT_CONNACK && event->result >= 0) {
+			const int code = event->param.connack.return_code;
+			self->connect_code_ = code;
+			self->accepted_ = code == MQTT_CONNECTION_ACCEPTED;
 		}
 		if (self->handler_) {
 			self->handler_(*event);
@@ -409,6 +632,10 @@ class MqttClient
 	std::array<std::uint8_t, MaximumCredentialLength + 1U> password_{};
 	mqtt_utf8 username_value_{};
 	mqtt_utf8 password_value_{};
+	/** The will's topic, then its payload. */
+	std::array<std::uint8_t, MaximumWillLength> will_{};
+	mqtt_topic will_topic_{};
+	mqtt_utf8 will_message_{};
 #if defined(CONFIG_MQTT_LIB_TLS)
 	std::array<sec_tag_t, MaximumSecurityTags> security_tags_{};
 	std::array<std::uint8_t, 254> hostname_{};
@@ -418,6 +645,8 @@ class MqttClient
 	bool configured_{};
 	/** Whether the transport's descriptor is ours to use. */
 	bool open_{};
+	bool accepted_{};
+	std::optional<int> connect_code_{};
 };
 
 } /* namespace zest */

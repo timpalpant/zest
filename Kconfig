@@ -163,7 +163,8 @@ config ZEST_MQTT_CLIENT
 	depends on MQTT_LIB && NETWORKING && NET_SOCKETS && DNS_RESOLVER
 	select ZEST_NETWORK
 	help
-	  Fixed-buffer MQTT client with explicit event-loop integration.
+	  Fixed-buffer MQTT client with explicit event-loop integration, and
+	  MqttSession, which keeps one connected.
 
 config ZEST_CERTIFICATE_STORE
 	bool "TLS certificate store"
