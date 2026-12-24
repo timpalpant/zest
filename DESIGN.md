@@ -282,6 +282,11 @@ lifetime is static, rather than borrowing its `WatchdogDevice` facade. The
 facade may therefore be temporary without leaving installed channels dangling.
 Feeding before setup is left to the native driver to reject.
 
+`TaskWatchdog` is the one for watching threads: many deadlines over a kernel timer,
+with a hardware watchdog behind it at most. Its channels feed with no result and do
+nothing when unset, because a thread whose watchdog failed to start has nothing
+better to do than carry on.
+
 ## 12. Persistence
 
 `Settings` gives typed access to a subtree. Only `TriviallySerializable` values
@@ -297,6 +302,10 @@ overloads now persist the characters.
 `set()` and `get()` use `settings_save_one`/`settings_load_one`, which bypass the
 handler mechanism; `load()` calls `settings_load_subtree` so values owned by other
 subsystems become visible.
+
+`NetworkSettingsStore` holds the Wi-Fi network and MQTT broker of a device whose
+credentials are typed into a shell. Its record is a stored format, pinned by a
+`static_assert` and a test: devices in the field hold it.
 
 `ProvisionedWifi` carries an explicit version, so a future layout change is
 detected rather than misread. The pre-shared key is stored in plaintext, because
@@ -317,9 +326,26 @@ loop owns.
 union. `publish()` draws message ids from a monotonic counter; defaulting every
 message to `1` made QoS 1 and 2 acknowledgements uncorrelatable.
 
+Zephyr's client leaves three things to its caller that are easy to miss, and
+`MqttClient` does them. `mqtt_disconnect()` refuses before CONNACK and leaves the
+socket open, so `disconnect()` closes it regardless. A payload stays in the socket
+until it is read, and blocks everything behind it, so `read_payload()` always
+consumes all of it. Unanswered pings are counted but never acted on, so `service()`
+ends a connection whose last ping went unanswered for a whole interval.
+
+`MqttSession` is a step function rather than a thread. The loop around it always
+has something else to look after --- the Wi-Fi link, a watchdog, an update check
+--- and a thread of its own would only move that into cross-thread signalling. Its
+backoff starts over only after a connection that lasted, so a broker that accepts
+and then drops the client is not hammered.
+
 `WifiManager` covers `open`, WPA2-PSK, PSK-SHA256, WPA3-SAE and enterprise
 security, plus band and BSSID pinning, `scan()` for provisioning UIs, and
 state-change callbacks so applications can react rather than poll.
+`disconnect()` waits for the driver, because until it lets go the interface still
+has the old network's address, which would pass for a new connection. `signal()`
+asks the driver for RSSI and channel; `connect()` does not, since the ESP32 driver
+has been seen to block that request right after DHCP binds.
 `ConnectionInfo` is sized for IPv6 and exposes `string_view` accessors.
 
 `HttpClient` can keep a connection open for a following request to the same
@@ -442,6 +468,16 @@ flash initialisation. Errors say which step failed (`OtaStage`) and carry the
 byte offset, because "the update failed" is not something a device with no
 screen can be debugged from.
 
+`OtaUpdater` is that policy for the common case --- install what is strictly newer,
+verify the header, arm a trial boot --- written once because every project had the
+same copy of it. When to check, when to reboot and when to confirm remain the
+application's.
+
+`usb_host_awake` is unrelated to updates but keeps their fallback working: on ESP32
+parts with a USB Serial/JTAG port, light sleep takes the port down, and with it
+flashing over USB. The decision is a small state machine tested on the host; the
+ESP32 source only reads the start-of-frame bit and holds the sleep lock.
+
 ## 17. Thread safety
 
 | Category | Contract |
@@ -454,7 +490,9 @@ screen can be debugged from.
 | `WifiManager`, `BluetoothManager` | Lifecycle operations are serialized internally. One instance per interface or stack; a second is inert and reports `errors::no_device`. |
 | `BleConnection` | Not synchronized, like any other handle. Callbacks run on the Bluetooth RX thread while application code waits on another, so assign and reset a shared one from a single context. |
 | `BleConnectionObserver` | Registration and dispatch are serialized. Handlers run on the Bluetooth RX thread and must not block; install them before `start()`. |
-| `HttpClient`, `MqttClient`, sockets | One owner. Not safe to use from two threads at once. |
+| `HttpClient`, `MqttClient`, `MqttSession`, sockets | One owner. Not safe to use from two threads at once. |
+| `OtaUpdater` | One owner; `progress()` may be read from any thread. |
+| `NetworkSettingsStore`, `TaskWatchdogChannel::feed()` | Thread safe. |
 | `Button`, `LedPatternPlayer` | Poll from one context. |
 | `I2sBlock`, `FlashPartition`, `FirmwareUpdate::Writer` | Move-only handles with one owner. |
 | `ByteRing` | One producer and one consumer, concurrently — an ISR and a thread. A claim and its finish are one operation on one side. |
@@ -466,13 +504,18 @@ Two layers, deliberately separated:
 
 - **`tests/host`** builds the Zephyr-independent headers with a plain host
   compiler under `-Werror`. It runs in seconds without a west workspace, which is
-  what makes the numeric layers practical to iterate on. Ten suites.
+  what makes the numeric layers practical to iterate on. Fifteen suites.
 - **`tests/smoke`** is a `ztest` application. Every `*.conf` is a separate
   configuration, and CI discovers them by glob, so adding a `.conf` adds it to the
   matrix and the two cannot drift apart.
 
 `native_sim` produces a real executable, so CI runs the suites rather than only
 building them.
+
+The network clients run against fake servers on the loopback interface, `WifiManager`
+against a fake station driver, and `OtaUpdater` writes a real slot of simulated
+flash. Their life cycles --- a peer that closes, stalls or never answers --- are
+where the bugs have been, and compiling the headers does not reach them.
 
 `PowerManager` needs a board advertising `HAS_PM`, which `native_sim` does not, so
 `power.conf` is built separately on `qemu_cortex_m3` and CI asserts the option

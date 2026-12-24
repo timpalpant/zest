@@ -37,15 +37,16 @@ part has a double-precision FPU.
 | Audio | `I2sInput`, `I2sOutput`, `I2sBlock` |
 | Actuators | `PwmOutput`, `DimmableLed`, `RgbLed`, `Servo`, `Buzzer`, `LedPatternPlayer` |
 | Buffers | `SpscRingBuffer`, `ByteRing`, `MessageQueue` |
-| Serialization | `Schema`, `Format`, `serialize`, `deserialize`, `json::`, `cbor::` |
+| Serialization | `Schema`, `Format`, `serialize`, `deserialize`, `json::`, `cbor::`, `JsonWriter` |
 | Callables | `FunctionRef`, `InplaceFunction` |
-| Kernel | `Mutex`, `ScopedLock`, `Semaphore`, `WorkItem`, `DelayableWorkItem`, `WorkQueue`, `PeriodicTimer`, `StaticThread`, `uptime()`, `sleep_for()`, `UptimeClock` |
-| Persistence | `Settings`, `ProvisioningManager`, `RetainedValue`, `FlashPartition` |
-| Networking | `DnsResolver`, `UdpSocket`, `TcpSocket`, `Poller`, `SntpClient`, `TimeSynchronizer`, `MqttClient`, `NetworkMonitor`, `WifiManager`, `HttpClient`, `OtaClient` |
+| Kernel | `Mutex`, `ScopedLock`, `Semaphore`, `WorkItem`, `DelayableWorkItem`, `WorkQueue`, `PeriodicTimer`, `StaticThread`, `uptime()`, `sleep_for()`, `UptimeClock`, `DefaultClock` |
+| Persistence | `Settings`, `NetworkSettingsStore`, `ProvisioningManager`, `RetainedValue`, `FlashPartition` |
+| Networking | `DnsResolver`, `UdpSocket`, `TcpSocket`, `Poller`, `SntpClient`, `TimeSynchronizer`, `MqttClient`, `MqttSession`, `NetworkMonitor`, `WifiManager`, `HttpClient`, `OtaClient`, `OtaUpdater` |
+| Home Assistant | `home_assistant::DiscoveryWriter`, `make_device_id()`, `discovery_topic()`, `command_name()`, `parse_number()` |
 | Bluetooth | `BleConnection`, `BleAddress`, `BleConnectionObserver`, `ble_connect()`, `BluetoothManager` |
 | Security | `StaticCredential`, `OwnedCredential` |
-| System | `WatchdogDevice`, `WatchdogChannel`, `Rtc`, `RebootReason`, `DeviceIdentity`, `PowerManager`, `FirmwareUpdate`, `ImageVersion`, `UsbDevice` |
-| Shell | `ShellArgs`, `shell_report`, `shell_finish` |
+| System | `WatchdogDevice`, `WatchdogChannel`, `TaskWatchdog`, `TaskWatchdogChannel`, `Rtc`, `RebootReason`, `DeviceIdentity`, `PowerManager`, `FirmwareUpdate`, `ImageVersion`, `UsbDevice`, `usb_host_status()` |
+| Shell | `ShellArgs`, `shell_report`, `shell_finish`, `shell_set_wifi`, `shell_set_mqtt`, `shell_show_network` |
 
 ## Requirements
 
@@ -316,9 +317,50 @@ if (auto connection = wifi.connect({
 failures with jittered exponential backoff. It serializes the object for the
 whole call; use `request_disconnect()` to interrupt without blocking.
 
-### MQTT event loop
+### MQTT
 
-`MqttClient` gives the loop everything it needs — the pollable descriptor and the
+`MqttSession` keeps a connection up: it resolves the broker, connects, answers
+pings, and reconnects with backoff. It is a step function, so the thread that
+owns it can also watch Wi-Fi and a watchdog:
+
+```cpp
+#include <zest/mqtt_session.hpp>
+
+zest::MqttSession<> mqtt;
+ZEST_TRY(mqtt.configure(
+    {.host = "broker.local",
+     .connection = {.client_id = "sensor-1",
+                    .will = {.topic = "sensor-1/status", .payload = "offline", .retain = true}}},
+    [](auto &client) noexcept -> zest::Result<> {       // on every connection
+        ZEST_TRY(client.publish("sensor-1/status", "online", MQTT_QOS_0_AT_MOST_ONCE, true));
+        return client.subscribe("sensor-1/set/+");
+    },
+    [](const zest::MqttMessage &message) noexcept {
+        handle(message.topic, message.payload.text());
+    }));
+
+for (;;) {
+    watchdog.feed();
+    const auto state = mqtt.step(1s);
+    if (!state) {
+        LOG_WRN("MQTT: %d", state.error().value());     // already scheduled to retry
+    } else if (*state == zest::MqttSessionState::connected && report_due()) {
+        (void)mqtt.client().publish("sensor-1/state", report());
+    }
+}
+```
+
+The views in the options must outlive the session. A name lookup, a TCP connect
+and `reply_timeout` can add up in one `step()`, so give a watchdog room for that.
+
+For a single exchange, `MqttClient` alone is enough: `connect(timeout)` waits for
+the broker to accept, `service_until()` for a reply, and `disconnect()` leaves
+without triggering the will. An event handler must take every payload out of the
+socket, with `read_payload()`.
+
+### MQTT in an event loop
+
+With other descriptors to wait for, `MqttClient` gives the loop everything it needs — the pollable descriptor and the
 time until the next keepalive — instead of leaving them to be dug out of the
 transport union:
 
@@ -346,6 +388,48 @@ for (;;) {
 
 `publish()` draws its message id from a monotonic counter, so QoS 1 and 2
 acknowledgements can be correlated.
+
+### Home Assistant
+
+One retained message describes a device and all its entities:
+
+```cpp
+#include <zest/home_assistant.hpp>
+
+namespace ha = zest::home_assistant;
+
+std::array<char, 2048> buffer{};
+ha::DiscoveryWriter discovery{buffer,
+                              {.id = device_id, .name = "Attic sensor"},
+                              {.name = "attic-sensor"},
+                              {.state = state_topic, .availability = status_topic}};
+discovery.add({.platform = "sensor", .key = "temperature", .name = "Temperature",
+               .device_class = "temperature", .unit = "°C", .state_class = "measurement",
+               .value_key = "temperature"});
+const auto message = discovery.finish();   // the only call that can fail
+```
+
+`JsonWriter` writes the state it refers to, with `null` for a missing reading.
+
+### Firmware updates
+
+`OtaUpdater` checks a static directory for a newer signed image and stages it:
+
+```cpp
+#include <zest/ota_updater.hpp>
+
+zest::OtaUpdater updater{{.base_url = "http://updates.lan/sensor/stable/"}};
+const auto alive = [&](std::size_t, std::size_t) noexcept { watchdog.feed(); return true; };
+const auto outcome = updater.poll(alive);
+if (!outcome) {
+    LOG_WRN("update failed at %s", outcome.error().stage_name());
+} else if (*outcome == zest::OtaUpdater::Outcome::staged) {
+    sys_reboot(SYS_REBOOT_COLD);
+}
+```
+
+The new image runs on trial: call `FirmwareUpdate::confirm_running_image()` once
+it has done something that matters, or the next reset brings the old one back.
 
 ### HTTP
 
@@ -502,19 +586,20 @@ devicetree wiring belong to the application and board.
 The helpers that take a `Clock` template parameter -- `RateLimiter`, `Debouncer`,
 `Button`, `LedPatternPlayer`, `PeriodicSampler` -- all accept a caller-supplied
 time point, and that overload is the one to prefer when the calling code already
-knows what time it is. For the argument-less overloads, pass `zest::UptimeClock`
-rather than taking the `std::chrono::steady_clock` default:
+knows what time it is. The clock defaults to `zest::DefaultClock`, which is
+`zest::UptimeClock` on Zephyr and `std::chrono::steady_clock` in a host build. Code
+that passes `steady_clock` time points must therefore name that clock:
 
 ```cpp
-zest::RateLimiter<zest::UptimeClock> warnings{5s};
+zest::RateLimiter<> warnings{5s};                          // UptimeClock
+zest::RateLimiter<std::chrono::steady_clock> explicit_clock{5s};
 ```
 
-libstdc++ keeps `steady_clock::now()` and `system_clock::now()` in one object
+The default is not `steady_clock` because libstdc++ keeps `steady_clock::now()` and `system_clock::now()` in one object
 file, so calling either one links both, and `system_clock::now()` needs a
 `gettimeofday` that most Zephyr configurations do not provide. The failure
 arrives at link time, names a function nobody called, and points at an object
-nobody asked for. `UptimeClock` reads `k_uptime_get()` and links everywhere. The
-default is left alone so the headers stay host-testable.
+nobody asked for. `UptimeClock` reads `k_uptime_get()` and links everywhere.
 
 See [DESIGN.md](DESIGN.md) for the architectural layers, the relationship with
 zpp, and the thread-safety contracts.
