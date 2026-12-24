@@ -8,6 +8,11 @@ config ZEST_SMOKE_LOOPBACK
 	  Deliberately without dependencies: if the network options it needs are
 	  dropped, the tests must fail to build or run, not vanish.
 
+config ZEST_SMOKE_OTA
+	bool "Run OtaUpdater against a fake update server on 127.0.0.1"
+	help
+	  Without dependencies for the same reason.
+
 config ZEST_SMOKE_FAKE_STATION
 	bool "Run WifiManager against a fake station driver"
 	select WIFI_USE_NATIVE_NETWORKING

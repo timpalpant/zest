@@ -310,6 +310,15 @@ config ZEST_FIRMWARE_UPDATE
 	  The latter is about where the application image is linked, which is a
 	  property of the build and not something this code needs.
 
+config ZEST_OTA_UPDATER
+	bool "OtaUpdater"
+	depends on ZEST_OTA_CLIENT && ZEST_FIRMWARE_UPDATE
+	help
+	  The common pull update: check a static update directory with OtaClient,
+	  stream a newer image into the spare slot with FirmwareUpdate, verify its
+	  header and arm MCUboot. When to check and when to reboot stay with the
+	  application.
+
 config ZEST_USB_DEVICE
 	bool "UsbDevice"
 	depends on USB_DEVICE_STACK_NEXT

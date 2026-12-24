@@ -130,6 +130,14 @@ enum class OtaStage : std::uint8_t {
 	sink,
 	/** The client could not allocate its working buffer. */
 	no_memory,
+	/** OtaUpdater: the version given for the running image does not parse. */
+	running_version,
+	/** OtaUpdater: the upload slot cannot be opened, or is too small. */
+	slot,
+	/** OtaUpdater: what was written is not an image of the promised version. */
+	image_header,
+	/** OtaUpdater: MCUboot could not be asked to install the image. */
+	arm,
 };
 
 [[nodiscard]] constexpr const char *to_string(OtaStage stage) noexcept
@@ -151,6 +159,14 @@ enum class OtaStage : std::uint8_t {
 		return "sink";
 	case OtaStage::no_memory:
 		return "no memory";
+	case OtaStage::running_version:
+		return "running version";
+	case OtaStage::slot:
+		return "upload slot";
+	case OtaStage::image_header:
+		return "image header";
+	case OtaStage::arm:
+		return "arm upgrade";
 	}
 	return "unknown";
 }
