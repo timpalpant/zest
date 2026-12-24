@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <zest/clock.hpp>
 #include <zest/error.hpp>
 #include <zest/gpio.hpp>
 #include <zest/kernel.hpp>
@@ -57,7 +58,7 @@ struct ButtonUpdate {
  * Debouncing and event decoding happen in thread context; the interrupt only
  * signals a semaphore, so no application code runs in ISR context.
  */
-template <typename Clock = std::chrono::steady_clock> class Button
+template <typename Clock = DefaultClock> class Button
 {
       public:
 	using clock = Clock;

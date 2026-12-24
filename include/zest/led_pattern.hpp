@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <zest/clock.hpp>
 #include <zest/error.hpp>
 #include <zest/gpio.hpp>
 
@@ -31,8 +32,7 @@ struct LedPatternStep {
  * outlive the call. `update()` should be called from an existing event loop or
  * periodic work item; the player does not create a thread.
  */
-template <std::size_t MaxSteps = 16U, typename Clock = std::chrono::steady_clock>
-class LedPatternPlayer
+template <std::size_t MaxSteps = 16U, typename Clock = DefaultClock> class LedPatternPlayer
 {
       public:
 	using clock = Clock;

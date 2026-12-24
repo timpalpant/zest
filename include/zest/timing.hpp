@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <zest/clock.hpp>
+
 #include <chrono>
 #include <utility>
 
@@ -13,7 +15,7 @@ namespace zest
 {
 
 /** Allow one operation per configured interval without sleeping. */
-template <typename Clock = std::chrono::steady_clock> class RateLimiter
+template <typename Clock = DefaultClock> class RateLimiter
 {
       public:
 	using clock = Clock;
@@ -60,7 +62,7 @@ template <typename T> struct DebounceResult {
 };
 
 /** Require an input value to remain unchanged for a duration before accepting it. */
-template <typename T, typename Clock = std::chrono::steady_clock> class Debouncer
+template <typename T, typename Clock = DefaultClock> class Debouncer
 {
       public:
 	using clock = Clock;

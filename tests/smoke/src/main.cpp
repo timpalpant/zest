@@ -337,7 +337,8 @@ ZTEST(zest_smoke, test_uptime_clock_drives_the_timing_helpers)
 	 * linking libstdc++'s std::chrono, which needs a gettimeofday most
 	 * Zephyr builds do not have.
 	 */
-	zest::RateLimiter<zest::UptimeClock> limiter{1h};
+	static_assert(std::is_same_v<zest::RateLimiter<>, zest::RateLimiter<zest::UptimeClock>>);
+	zest::RateLimiter<> limiter{1h};
 	zassert_true(limiter.allow());
 	zassert_false(limiter.allow());
 }

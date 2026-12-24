@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <zest/clock.hpp>
 #include <zest/error.hpp>
 
 #include <zephyr/drivers/sensor.h>
@@ -212,7 +213,7 @@ template <typename Data, std::size_t EncodedBufferSize> class SensorChannel
 };
 
 /** Periodically invoke a value source whose read() returns Result. */
-template <typename Source, typename Clock = std::chrono::steady_clock> class PeriodicSampler
+template <typename Source, typename Clock = DefaultClock> class PeriodicSampler
 {
       public:
 	using source_type = Source;
