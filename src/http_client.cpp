@@ -532,8 +532,13 @@ Result<HttpResponse, HttpError> HttpClient::request(const HttpRequest &request,
 		const auto timeout = static_cast<std::int32_t>(
 			std::clamp<std::int64_t>(timeout_count, 1, INT32_MAX));
 		context.deadline = sys_timepoint_calc(K_MSEC(timeout));
-		const int result =
-			http_client_req(socket.get(), &zephyr_request, timeout, &context);
+		int result = http_client_req(socket.get(), &zephyr_request, timeout, &context);
+		/* Zephyr reports a connection closed without a single byte of reply
+		 * as a valid, empty response. It is what a server that dropped an
+		 * idle kept-alive connection looks like. */
+		if (result >= 0 && context.status_code == 0U) {
+			result = -ECONNRESET;
+		}
 		if (result < 0) {
 			/* A reused connection the peer had already closed deserves one retry. */
 			if (reused) {

@@ -8,7 +8,7 @@ if(CONFIG_ZEST_JSON OR CONFIG_ZEST_CBOR)
 endif()
 
 if(CONFIG_ZEST_SMOKE_LOOPBACK)
-  target_sources(app PRIVATE src/mqtt_loopback.cpp)
+  target_sources(app PRIVATE src/mqtt_loopback.cpp src/http_loopback.cpp)
 endif()
 if(CONFIG_ZEST_SMOKE_FAKE_STATION)
   target_sources(app PRIVATE src/fake_station.c src/wifi_driver.cpp)
