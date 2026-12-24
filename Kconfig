@@ -295,6 +295,8 @@ endif # ZEST_OTA_CLIENT
 config ZEST_FIRMWARE_UPDATE
 	bool "FirmwareUpdate"
 	depends on MCUBOOT_IMG_MANAGER
+	# Writer promises to erase the slot; without this nothing does.
+	select IMG_ERASE_PROGRESSIVELY
 	help
 	  Staging an MCUboot image into the spare slot, arming the bootloader, and
 	  confirming the running image so a swapping bootloader does not revert it.

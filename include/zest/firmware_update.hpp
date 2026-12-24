@@ -165,7 +165,8 @@ class FirmwareUpdate
 	/**
 	 * Whether the running image has been confirmed.
 	 *
-	 * False means it is on trial and will be reverted on the next reset.
+	 * False means it is on trial and will be reverted on the next reset. Always
+	 * true under an overwrite-only bootloader, which keeps nothing to revert to.
 	 */
 	[[nodiscard]] static bool running_image_confirmed() noexcept;
 

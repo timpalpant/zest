@@ -46,12 +46,12 @@ Result<> FirmwareUpdate::request_upgrade(UpgradeMode mode) noexcept
 
 bool FirmwareUpdate::running_image_confirmed() noexcept
 {
-	return boot_is_img_confirmed();
+	return IS_ENABLED(CONFIG_MCUBOOT_BOOTLOADER_MODE_OVERWRITE_ONLY) || boot_is_img_confirmed();
 }
 
 Result<> FirmwareUpdate::confirm_running_image() noexcept
 {
-	if (boot_is_img_confirmed()) {
+	if (running_image_confirmed()) {
 		return {};
 	}
 	return check(boot_write_img_confirmed());
