@@ -41,7 +41,9 @@ set(ZEST_HOST_TESTS
   image_version
   ota_client
   sample_store
-
+  json_writer
+  home_assistant
+  usb_host_awake
 )
 
 foreach(name IN LISTS ZEST_HOST_TESTS)

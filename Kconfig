@@ -328,6 +328,20 @@ config ZEST_USB_DEVICE
 	  callback, init, and enable — in the one order that works, with the
 	  VBUS-driven enable handled where the controller reports it.
 
+config ZEST_USB_HOST_AWAKE
+	bool "Stay awake while a USB host is attached"
+	depends on SOC_SERIES_ESP32C3 || SOC_SERIES_ESP32C6 || SOC_SERIES_ESP32H2 || SOC_SERIES_ESP32S3
+	depends on PM || POWEROFF
+	help
+	  Hold light sleep off while a USB host is attached to the chip's USB
+	  Serial/JTAG port, which stops working in light sleep: without this the
+	  console and flashing over USB fail on a board that sleeps. A charger or
+	  power bank is not a host, so the board still sleeps on one.
+
+	  Runs from boot on the system workqueue; there is nothing to call.
+	  usb_host_status() in zest/usb_host_awake.hpp reports what it sees, for a
+	  decision about deep sleep.
+
 config ZEST_SHELL
 	bool "Shell argument helpers"
 	depends on SHELL

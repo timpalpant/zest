@@ -30,6 +30,7 @@ zephyr_library_sources_ifdef(CONFIG_ZEST_FIRMWARE_UPDATE src/firmware_update.cpp
 zephyr_library_sources_ifdef(CONFIG_ZEST_OTA_CLIENT src/ota_client.cpp)
 zephyr_library_sources_ifdef(CONFIG_ZEST_OTA_UPDATER src/ota_updater.cpp)
 zephyr_library_sources_ifdef(CONFIG_ZEST_USB_DEVICE src/usb_device.cpp)
+zephyr_library_sources_ifdef(CONFIG_ZEST_USB_HOST_AWAKE src/usb_host_awake.cpp)
 zephyr_library_sources_ifdef(CONFIG_ZEST_WIFI_MANAGER src/wifi_manager.cpp)
 zephyr_library_sources_ifdef(CONFIG_ZEST_BLE src/ble.cpp)
 zephyr_library_sources_ifdef(CONFIG_ZEST_BLUETOOTH_MANAGER src/bluetooth_manager.cpp)
