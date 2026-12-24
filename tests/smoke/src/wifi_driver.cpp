@@ -32,11 +32,21 @@ ZTEST(zest_wifi, test_disconnect_waits_for_the_driver)
 	fake_station_drops_address = true;
 	zest::WifiManager wifi;
 	zassert_true(wifi.owns_interface());
+	zassert_equal(wifi.signal().error(), zest::errors::not_connected);
 	zassert_true(wifi.connect(kNetwork, 10s).has_value());
+
+	const auto signal = wifi.signal();
+	zassert_true(signal.has_value());
+	zassert_equal(signal->rssi, fake_station_rssi);
+	zassert_equal(signal->channel, 6);
+	const auto status = wifi.status();
+	zassert_equal(status.rssi, fake_station_rssi);
+	zassert_true(status.address_view() == "192.0.2.2");
 
 	const auto started = zest::uptime();
 	zassert_true(wifi.disconnect(5s).has_value());
 	zassert_true(zest::uptime() - started >= 450ms);
+	zassert_equal(wifi.status().rssi, 0);
 	zassert_equal(wifi.state(), zest::WifiManager::State::disconnected);
 
 	/* A driver that never answers is a timeout, not a success. */

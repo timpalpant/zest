@@ -59,6 +59,13 @@ struct WifiScanResult {
 	}
 };
 
+/** How the station hears its access point. */
+struct WifiSignal {
+	/** Received signal strength in dBm. */
+	std::int8_t rssi{};
+	std::uint8_t channel{};
+};
+
 class WifiManager
 {
       public:
@@ -94,6 +101,11 @@ class WifiManager
 		std::array<char, 46> address{};
 		std::array<char, 46> netmask{};
 		std::array<char, 46> gateway{};
+		/**
+		 * As `signal()` reports them; zero when it cannot. Always zero in what
+		 * `connect()` returns: asking a driver this right after DHCP has bound
+		 * can block.
+		 */
 		std::int8_t rssi{};
 		std::uint8_t channel{};
 
@@ -180,6 +192,8 @@ class WifiManager
 	}
 
 	[[nodiscard]] ConnectionInfo status() const noexcept;
+	/** Signal strength and channel now, or `errors::not_connected`. */
+	[[nodiscard]] Result<WifiSignal> signal() const noexcept;
 	[[nodiscard]] State state() const noexcept;
 	[[nodiscard]] bool connected() const noexcept
 	{
@@ -193,6 +207,8 @@ class WifiManager
 	void set_state(State state, bool notify_waiters = true) noexcept;
 	void record_scan_result(const void *info) noexcept;
 	[[nodiscard]] bool ipv4_ready() const noexcept;
+	/** `status()` without asking the driver anything. */
+	[[nodiscard]] ConnectionInfo addresses() const noexcept;
 
 	struct net_if *iface_{};
 	struct net_mgmt_event_callback wifi_callback_{};

@@ -7,6 +7,10 @@
 #include <zest/retry.hpp>
 #include <zest/wifi_manager.hpp>
 
+#if defined(CONFIG_WIFI_ESP32)
+#include <esp_wifi.h>
+#endif
+
 #include <zephyr/net/net_ip.h>
 #include <zephyr/net/wifi_mgmt.h>
 
@@ -241,7 +245,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 
 	ScopedLock lock{mutex_};
 	if (connected()) {
-		return status();
+		return addresses();
 	}
 
 	std::ranges::fill(ssid_, 0U);
@@ -328,7 +332,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 			 * callback, so requiring both signals can strand a usable link. */
 			if (ipv4_ready() && (!had_address || link_reported_.load())) {
 				set_state(State::connected, false);
-				return status();
+				return addresses();
 			}
 			if (state() == State::disconnected) {
 				break;
@@ -452,20 +456,13 @@ Result<> WifiManager::set_power_save(bool enabled) noexcept
 	return check(net_mgmt(NET_REQUEST_WIFI_PS, iface_, &params, sizeof(params)));
 }
 
-WifiManager::ConnectionInfo WifiManager::status() const noexcept
+WifiManager::ConnectionInfo WifiManager::addresses() const noexcept
 {
 	ConnectionInfo result{};
 	result.state = state();
 	if (iface_ == nullptr) {
 		return result;
 	}
-
-	/* Do not synchronously query NET_REQUEST_WIFI_IFACE_STATUS here. The ESP32
-	 * driver can block that request immediately after DHCP has bound, which
-	 * prevents connect() from returning even though the interface is usable.
-	 * Address information is maintained by the network core and is safe to
-	 * inspect directly. RSSI and channel remain zero until a nonblocking status
-	 * path is provided by the driver/API. */
 
 	const struct net_in_addr *address = net_if_ipv4_get_global_addr(iface_, NET_ADDR_PREFERRED);
 	if (address != nullptr) {
@@ -476,6 +473,42 @@ WifiManager::ConnectionInfo WifiManager::status() const noexcept
 	const struct net_in_addr gateway = net_if_ipv4_get_gw(iface_);
 	net_addr_ntop(AF_INET, &gateway, result.gateway.data(), result.gateway.size());
 	return result;
+}
+
+WifiManager::ConnectionInfo WifiManager::status() const noexcept
+{
+	ConnectionInfo result = addresses();
+	if (const auto heard = signal(); heard) {
+		result.rssi = heard->rssi;
+		result.channel = heard->channel;
+	}
+	return result;
+}
+
+Result<WifiSignal> WifiManager::signal() const noexcept
+{
+	if (iface_ == nullptr) {
+		return fail(errors::no_device);
+	}
+	if (!connected()) {
+		return fail(errors::not_connected);
+	}
+#if defined(CONFIG_WIFI_ESP32)
+	/* The driver's own status request makes several more calls and ignores
+	 * whether this one worked. */
+	wifi_ap_record_t ap{};
+	if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+		return fail(errors::not_connected);
+	}
+	return WifiSignal{.rssi = ap.rssi, .channel = ap.primary};
+#else
+	struct wifi_iface_status status{};
+	ZEST_TRY(check(net_mgmt(NET_REQUEST_WIFI_IFACE_STATUS, iface_, &status, sizeof(status))));
+	return WifiSignal{
+		.rssi = static_cast<std::int8_t>(status.rssi),
+		.channel = static_cast<std::uint8_t>(status.channel),
+	};
+#endif
 }
 
 WifiManager::State WifiManager::state() const noexcept
