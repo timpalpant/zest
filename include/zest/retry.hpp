@@ -12,6 +12,13 @@
 #include <cstdint>
 #include <optional>
 
+#if defined(__ZEPHYR__)
+#include <zephyr/kernel.h>
+#include <zephyr/random/random.h>
+#else
+#include <random>
+#endif
+
 namespace zest
 {
 
@@ -35,21 +42,48 @@ struct RetryConfig {
 	 * Zero keeps the sequence exactly deterministic. A non-zero value
 	 * subtracts up to `jitter_percent` of the delay, which stops a fleet of
 	 * devices that failed together from retrying in lockstep and hammering a
-	 * recovering server. Randomness comes from a seeded, self-contained
-	 * generator, so a given seed still replays identically.
+	 * recovering server.
 	 */
 	std::uint16_t jitter_percent{0U};
-	/** Seed for the jitter generator. Ignored when `jitter_percent` is zero. */
-	std::uint32_t jitter_seed{0x9e3779b9U};
+	/**
+	 * Seed for the jitter generator. Ignored when `jitter_percent` is zero.
+	 *
+	 * Zero, the default, draws a seed at run time, so every device and every
+	 * instance gets its own sequence. Any other value replays identically.
+	 */
+	std::uint32_t jitter_seed{0U};
 };
 
-/** Deterministic bounded exponential backoff using integer arithmetic. */
+namespace detail
+{
+
+/** A nonzero seed that differs between devices, boots and calls. */
+[[nodiscard]] inline std::uint32_t random_seed() noexcept
+{
+#if defined(__ZEPHYR__)
+#if defined(CONFIG_ENTROPY_HAS_DRIVER) || defined(CONFIG_TEST_RANDOM_GENERATOR)
+	const std::uint32_t seed = sys_rand32_get();
+#else
+	/* No generator in this image. The cycle counter at the first failure is
+	 * the best that is left. */
+	static std::uint32_t calls = 0U;
+	const std::uint32_t seed = k_cycle_get_32() ^ (++calls * 0x9e3779b9U);
+#endif
+#else
+	const std::uint32_t seed = std::random_device{}();
+#endif
+	return seed != 0U ? seed : 0x9e3779b9U;
+}
+
+} /* namespace detail */
+
+/** Bounded exponential backoff using integer arithmetic. */
 class ExponentialBackoff
 {
       public:
 	constexpr explicit ExponentialBackoff(RetryConfig config = {}) noexcept
 		: config_{normalize(config)}, next_{config_.initial_delay},
-		  state_{config_.jitter_seed | 1U}
+		  state_{config_.jitter_seed}
 	{
 	}
 
@@ -68,10 +102,13 @@ class ExponentialBackoff
 		return result;
 	}
 
+	/** Start over from the initial delay; an explicit jitter seed starts over too. */
 	constexpr void reset() noexcept
 	{
 		next_ = config_.initial_delay;
-		state_ = config_.jitter_seed | 1U;
+		if (config_.jitter_seed != 0U) {
+			state_ = config_.jitter_seed;
+		}
 	}
 
 	/** The delay the next call to `next_delay()` will be based on, before jitter. */
@@ -98,6 +135,15 @@ class ExponentialBackoff
 	{
 		if (config_.jitter_percent == 0U || delay.count() == 0) {
 			return delay;
+		}
+		if (state_ == 0U) {
+			/* Drawn on first use, so the object can still be constant-
+			 * initialized, before there is any randomness to draw. */
+			if consteval {
+				state_ = 0x9e3779b9U;
+			} else {
+				state_ = detail::random_seed();
+			}
 		}
 		state_ ^= state_ << 13U;
 		state_ ^= state_ >> 17U;

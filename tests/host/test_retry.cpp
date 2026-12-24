@@ -127,6 +127,35 @@ constexpr bool backoff_without_jitter_is_exact()
 }
 static_assert(backoff_without_jitter_is_exact());
 
+/* Devices that share a configuration must not share a sequence. */
+void test_default_jitter_differs_between_instances()
+{
+	constexpr RetryConfig config{
+		.maximum_attempts = 0U,
+		.initial_delay = 100'000ms,
+		.maximum_delay = 100'000ms,
+		.jitter_percent = 50U,
+	};
+	ExponentialBackoff first{config};
+	ExponentialBackoff second{config};
+	int same = 0;
+	for (int i = 0; i < 16; ++i) {
+		same += first.next_delay() == second.next_delay() ? 1 : 0;
+	}
+	CHECK(same < 4);
+
+	/* An explicit seed still replays, and reset() restarts it. */
+	auto seeded = config;
+	seeded.jitter_seed = 7U;
+	ExponentialBackoff third{seeded};
+	ExponentialBackoff fourth{seeded};
+	const auto opening = third.next_delay();
+	CHECK(opening == fourth.next_delay());
+	(void)third.next_delay();
+	third.reset();
+	CHECK(third.next_delay() == opening);
+}
+
 int main()
 {
 	CHECK(retry_exhausts());
@@ -137,5 +166,6 @@ int main()
 	CHECK(backoff_resets());
 	CHECK(backoff_jitter_bounded());
 	CHECK(backoff_without_jitter_is_exact());
+	test_default_jitter_differs_between_instances();
 	return zest::test::summary("retry");
 }
