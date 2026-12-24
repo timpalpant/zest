@@ -13,6 +13,9 @@ config ZEST_SMOKE_OTA
 	help
 	  Without dependencies for the same reason.
 
+config ZEST_SMOKE_NETWORK_SETTINGS
+	bool "Run NetworkSettingsStore and its shell commands"
+
 config ZEST_SMOKE_FAKE_STATION
 	bool "Run WifiManager against a fake station driver"
 	select WIFI_USE_NATIVE_NETWORKING
