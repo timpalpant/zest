@@ -192,6 +192,13 @@ config ZEST_WATCHDOG
 	depends on WATCHDOG
 	select ZEST_SYSTEM
 
+config ZEST_TASK_WATCHDOG
+	bool "TaskWatchdog"
+	depends on TASK_WDT
+	help
+	  Per-thread deadlines through Zephyr's task watchdog, optionally backed by
+	  a hardware one. ZEST_WATCHDOG is the bare peripheral.
+
 config ZEST_RTC
 	bool "Real-time clock"
 	depends on RTC
