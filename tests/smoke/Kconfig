@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Timothy Palpant
+#
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+config ZEST_SMOKE_FAKE_STATION
+	bool "Run WifiManager against a fake station driver"
+	select WIFI_USE_NATIVE_NETWORKING
+
+source "Kconfig.zephyr"

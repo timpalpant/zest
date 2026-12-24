@@ -151,6 +151,12 @@ class WifiManager
 	connect(const Credentials &credentials,
 		std::chrono::milliseconds timeout = std::chrono::seconds{90}) noexcept;
 
+	/**
+	 * Leave the network and wait until the driver reports it has.
+	 *
+	 * Waiting matters before connecting elsewhere: until the driver lets go,
+	 * the interface still carries the old network's address.
+	 */
 	[[nodiscard]] Result<> disconnect(std::chrono::milliseconds timeout = std::chrono::seconds{
 						  10}) noexcept;
 
@@ -201,6 +207,8 @@ class WifiManager
 	std::span<WifiScanResult> scan_results_{};
 	std::size_t scan_count_{0U};
 	Atomic<State> state_{State::disconnected};
+	/** Whether the driver has reported this attempt associated or bound. */
+	Atomic<bool> link_reported_{false};
 	bool callbacks_registered_{};
 	bool scanning_{};
 

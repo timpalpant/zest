@@ -198,11 +198,15 @@ void WifiManager::handle_event(std::uint64_t event, struct net_if *iface, const 
 			 * installed (for example, by static configuration). */
 			if (result->status != 0) {
 				set_state(State::disconnected);
-			} else if (!IS_ENABLED(CONFIG_NET_DHCPV4) && ipv4_ready()) {
+				return;
+			}
+			link_reported_.store(true);
+			if (!IS_ENABLED(CONFIG_NET_DHCPV4) && ipv4_ready()) {
 				set_state(State::connected);
 			}
 		}
 	} else if (event == NET_EVENT_IPV4_DHCP_BOUND) {
+		link_reported_.store(true);
 		set_state(State::connected);
 	} else if (event == NET_EVENT_WIFI_DISCONNECT_RESULT ||
 		   event == NET_EVENT_WIFI_DISCONNECT_COMPLETE ||
@@ -297,10 +301,19 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 		 * driver/network event may complete this attempt. */
 		set_state(State::connecting, false);
 
+		/* An address that is already there --- static, or a lease the last
+		 * network left behind --- says nothing about this attempt, so then
+		 * the driver has to report the link too. */
+		link_reported_.store(false);
+		const bool had_address = ipv4_ready();
+
 		const int rc = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface_, &params, sizeof(params));
 		if (rc != 0 && rc != -EALREADY) {
 			set_state(State::disconnected);
 			return fail(rc);
+		}
+		if (rc == -EALREADY) {
+			link_reported_.store(true); /* up already: no event will say so */
 		}
 
 		/* Events provide prompt wakeups, but the address installed on the
@@ -313,7 +326,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 			/* The address table is authoritative. Some drivers install the
 			 * DHCP lease before (or without) delivering DHCP_BOUND to this
 			 * callback, so requiring both signals can strand a usable link. */
-			if (ipv4_ready()) {
+			if (ipv4_ready() && (!had_address || link_reported_.load())) {
 				set_state(State::connected, false);
 				return status();
 			}
@@ -368,12 +381,27 @@ Result<> WifiManager::disconnect(std::chrono::milliseconds timeout) noexcept
 		return {};
 	}
 
+	const State before = state();
+	const auto deadline = uptime() + timeout;
 	state_changed_.reset();
-	set_state(State::disconnecting);
-	ZEST_TRY(check(net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface_, nullptr, 0)));
+	/* Report the transition without waking our own wait below. */
+	set_state(State::disconnecting, false);
+	if (const int rc = net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface_, nullptr, 0); rc != 0) {
+		/* Refused, so nothing changed --- unless an event said otherwise. */
+		if (state() == State::disconnecting) {
+			set_state(before, false);
+		}
+		return fail(rc);
+	}
 
-	if (!state_changed_.take(timeout)) {
-		return fail(errors::timed_out);
+	/* Any event signals the semaphore; only the state says it is over. */
+	while (state() != State::disconnected) {
+		const auto remaining = deadline - uptime();
+		if (remaining <= std::chrono::milliseconds::zero() ||
+		    !state_changed_.take(remaining)) {
+			return state() == State::disconnected ? Result<>{}
+							      : fail(errors::timed_out);
+		}
 	}
 	return {};
 }
