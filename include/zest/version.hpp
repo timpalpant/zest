@@ -8,7 +8,7 @@
 
 /** Zest version, so an application can feature-test against a minimum. */
 #define ZEST_VERSION_MAJOR 0
-#define ZEST_VERSION_MINOR 4
+#define ZEST_VERSION_MINOR 5
 #define ZEST_VERSION_PATCH 0
 
 #define ZEST_VERSION_NUMBER                                                                        \
@@ -18,4 +18,4 @@
 #define ZEST_VERSION_AT_LEAST(major, minor, patch)                                                 \
 	(ZEST_VERSION_NUMBER >= ((major) * 10000 + (minor) * 100 + (patch)))
 
-#define ZEST_VERSION_STRING "0.4.0"
+#define ZEST_VERSION_STRING "0.5.0"

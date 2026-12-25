@@ -154,7 +154,7 @@ ZTEST(zest_smoke, test_error_is_zero_cost)
 
 ZTEST(zest_smoke, test_version_macros)
 {
-	zassert_true(ZEST_VERSION_AT_LEAST(0, 4, 0));
+	zassert_true(ZEST_VERSION_AT_LEAST(0, 5, 0));
 	zassert_false(ZEST_VERSION_AT_LEAST(99, 0, 0));
 	zassert_true(std::string_view{ZEST_VERSION_STRING}.size() > 0U);
 }
