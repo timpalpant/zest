@@ -317,6 +317,38 @@ if (auto connection = wifi.connect({
 failures with jittered exponential backoff. It serializes the object for the
 whole call; use `request_disconnect()` to interrupt without blocking.
 
+`failures()` tells how the link was last lost and why joining failed.
+
+### Recovering a stuck link
+
+A link can look associated and carry nothing, and retrying does not repair that.
+`LinkRecovery` tells the owner when to rejoin Wi-Fi (after 5 minutes without
+success) and when to restart (after 15 minutes, doubling with each restart up to
+4 hours). It keeps the outage and its cause in memory that survives the restart:
+
+```cpp
+#include <zest/link_recovery.hpp>
+
+RTC_NOINIT_ATTR zest::RetainedStorage<zest::LinkOutage> outage_storage;
+zest::LinkRecovery recovery{outage_storage};
+
+if (mqtt_connected) {
+    if (const auto outage = recovery.working(zest::uptime())) {
+        publish(*outage);                               // write_link_outage() makes the JSON
+    }
+} else {
+    switch (recovery.poll(zest::uptime(), wifi.connected(), wifi.failures())) {
+    case zest::LinkStep::rejoin:
+        (void)wifi.disconnect();
+        break;
+    case zest::LinkStep::restart:
+        sys_reboot(SYS_REBOOT_COLD);
+    case zest::LinkStep::none:
+        break;
+    }
+}
+```
+
 ### MQTT
 
 `MqttSession` keeps a connection up: it resolves the broker, connects, answers

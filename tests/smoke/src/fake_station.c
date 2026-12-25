@@ -14,10 +14,13 @@
 #include <zephyr/net/ethernet.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/wifi_mgmt.h>
+#include <zephyr/version.h>
 
 bool fake_station_drops_address = true;
 int fake_station_connects;
 int8_t fake_station_rssi = -61;
+struct wifi_status fake_station_refusal;
+bool fake_station_associates_only;
 
 static struct net_if *station;
 static uint8_t mac[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x01};
@@ -27,6 +30,14 @@ static void associated(struct k_work *work)
 {
 	struct net_in_addr copy = address;
 
+	if (fake_station_refusal.status != 0) {
+		wifi_mgmt_raise_connect_result_status_event(station, &fake_station_refusal);
+		return;
+	}
+	if (fake_station_associates_only) {
+		net_if_dormant_off(station);
+		return;
+	}
 	(void)net_if_ipv4_addr_add(station, &copy, NET_ADDR_MANUAL, 0);
 	wifi_mgmt_raise_connect_result_event(station, WIFI_STATUS_CONN_SUCCESS);
 }
@@ -40,6 +51,13 @@ static void left(struct k_work *work)
 	wifi_mgmt_raise_disconnect_result_event(station, 0);
 }
 static K_WORK_DELAYABLE_DEFINE(left_work, left);
+
+void fake_station_lose_link(int reason)
+{
+	(void)net_if_ipv4_addr_rm(station, &address);
+	net_if_dormant_on(station);
+	wifi_mgmt_raise_disconnect_result_event(station, reason);
+}
 
 static int connect(const struct device *dev, struct net_if *iface,
 		   struct wifi_connect_req_params *params)
@@ -83,7 +101,12 @@ static int send(const struct device *dev, struct net_pkt *pkt)
 	return 0;
 }
 
+/* Zephyr after 4.5 checks that interface drivers are declared this way. */
+#if ZEPHYR_VERSION_CODE > ZEPHYR_VERSION(4, 5, 0)
+static DEVICE_API(wifi_native, api) = {
+#else
 static const struct net_wifi_mgmt_offload api = {
+#endif
 	.wifi_iface = {.iface_api.init = init, .send = send},
 	.wifi_mgmt_api = &ops,
 };

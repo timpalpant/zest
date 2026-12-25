@@ -44,6 +44,7 @@ set(ZEST_HOST_TESTS
   json_writer
   home_assistant
   usb_host_awake
+  link_recovery
 )
 
 foreach(name IN LISTS ZEST_HOST_TESTS)

@@ -10,6 +10,7 @@
 #include <zest/error.hpp>
 #include <zest/function.hpp>
 #include <zest/kernel.hpp>
+#include <zest/link_recovery.hpp>
 
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_mgmt.h>
@@ -192,6 +193,11 @@ class WifiManager
 	}
 
 	[[nodiscard]] ConnectionInfo status() const noexcept;
+	/**
+	 * How the link was last lost, and how the last failed attempt to join
+	 * ended. Forgotten once connected.
+	 */
+	[[nodiscard]] WifiFailures failures() const noexcept;
 	/** Signal strength and channel now, or `errors::not_connected`. */
 	[[nodiscard]] Result<WifiSignal> signal() const noexcept;
 	[[nodiscard]] State state() const noexcept;
@@ -207,6 +213,8 @@ class WifiManager
 	void set_state(State state, bool notify_waiters = true) noexcept;
 	void record_scan_result(const void *info) noexcept;
 	[[nodiscard]] bool ipv4_ready() const noexcept;
+	/** Give up on an attempt that ran out of time. */
+	void abandon_attempt() noexcept;
 	/** `status()` without asking the driver anything. */
 	[[nodiscard]] ConnectionInfo addresses() const noexcept;
 
@@ -225,6 +233,11 @@ class WifiManager
 	Atomic<State> state_{State::disconnected};
 	/** Whether the driver has reported this attempt associated or bound. */
 	Atomic<bool> link_reported_{false};
+	/* WifiFailure, packed by the event handler for readers on other threads. */
+	Atomic<atomic_val_t> lost_{0};
+	Atomic<atomic_val_t> refused_{0};
+	/** Whether the driver has given a reason for this attempt's failure. */
+	Atomic<bool> refusal_reported_{false};
 	bool callbacks_registered_{};
 	bool scanning_{};
 

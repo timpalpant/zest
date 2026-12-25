@@ -73,6 +73,27 @@ namespace
 	return WifiBand::any;
 }
 
+/* WifiFailure in one word. The 802.11 codes are below 256. */
+[[nodiscard]] atomic_val_t pack(WifiFailureStage stage, const struct wifi_status &status) noexcept
+{
+	const auto word = static_cast<std::uint32_t>(stage) |
+			  (static_cast<std::uint32_t>(status.status) & 0x0fU) << 4U |
+			  (static_cast<std::uint32_t>(status.status_code) & 0xfffU) << 8U |
+			  (static_cast<std::uint32_t>(status.reason_code) & 0xfffU) << 20U;
+	return static_cast<atomic_val_t>(word);
+}
+
+[[nodiscard]] WifiFailure unpack(atomic_val_t packed) noexcept
+{
+	const auto word = static_cast<std::uint32_t>(packed);
+	return {
+		.stage = static_cast<WifiFailureStage>(word & 0x0fU),
+		.status = static_cast<std::uint8_t>((word >> 4U) & 0x0fU),
+		.status_code = static_cast<std::uint16_t>((word >> 8U) & 0xfffU),
+		.reason_code = static_cast<std::uint16_t>((word >> 20U) & 0xfffU),
+	};
+}
+
 [[nodiscard]] std::uint8_t to_zephyr_band(WifiBand band) noexcept
 {
 	switch (band) {
@@ -141,6 +162,10 @@ bool WifiManager::ipv4_ready() const noexcept
 
 void WifiManager::set_state(State state, bool notify_waiters) noexcept
 {
+	if (state == State::connected) {
+		lost_.store(0);
+		refused_.store(0);
+	}
 	state_.store(state);
 	if (state_handler_) {
 		state_handler_(state);
@@ -201,6 +226,8 @@ void WifiManager::handle_event(std::uint64_t event, struct net_if *iface, const 
 			 * enabled. Wait for DHCP_BOUND unless an address is already
 			 * installed (for example, by static configuration). */
 			if (result->status != 0) {
+				refused_.store(pack(WifiFailureStage::association, *result));
+				refusal_reported_.store(true);
 				set_state(State::disconnected);
 				return;
 			}
@@ -215,6 +242,13 @@ void WifiManager::handle_event(std::uint64_t event, struct net_if *iface, const 
 	} else if (event == NET_EVENT_WIFI_DISCONNECT_RESULT ||
 		   event == NET_EVENT_WIFI_DISCONNECT_COMPLETE ||
 		   event == NET_EVENT_IPV4_DHCP_STOP) {
+		const auto *result = event == NET_EVENT_WIFI_DISCONNECT_RESULT
+					     ? static_cast<const struct wifi_status *>(info)
+					     : nullptr;
+		if (result != nullptr && result->disconn_reason != WIFI_REASON_DISCONN_SUCCESS &&
+		    result->disconn_reason != WIFI_REASON_DISCONN_USER_REQUEST) {
+			lost_.store(pack(WifiFailureStage::link_lost, *result));
+		}
 		set_state(State::disconnected);
 	}
 }
@@ -286,11 +320,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 		 */
 		const auto remaining = deadline - uptime();
 		if (remaining <= std::chrono::milliseconds::zero()) {
-			/* A driver may keep retrying after its connect result. Use the
-			 * generic disconnect request to leave the interface quiescent when
-			 * this manager gives up. */
-			(void)net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface_, nullptr, 0);
-			set_state(State::disconnected);
+			abandon_attempt();
 			return fail(errors::timed_out);
 		}
 
@@ -309,6 +339,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 		 * network left behind --- says nothing about this attempt, so then
 		 * the driver has to report the link too. */
 		link_reported_.store(false);
+		refusal_reported_.store(false);
 		const bool had_address = ipv4_ready();
 
 		const int rc = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface_, &params, sizeof(params));
@@ -340,8 +371,7 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 
 			const auto wait_remaining = deadline - uptime();
 			if (wait_remaining <= std::chrono::milliseconds::zero()) {
-				(void)net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface_, nullptr, 0);
-				set_state(State::disconnected);
+				abandon_attempt();
 				return fail(errors::timed_out);
 			}
 			(void)state_changed_.take(std::min(poll_interval, wait_remaining));
@@ -364,6 +394,27 @@ Result<WifiManager::ConnectionInfo> WifiManager::connect(const Credentials &cred
 		const auto delay = retry.failure().value_or(std::chrono::seconds{5});
 		sleep_for(std::min(delay, before_retry));
 	}
+}
+
+void WifiManager::abandon_attempt() noexcept
+{
+	if (net_if_oper_state(iface_) == NET_IF_OPER_UP) {
+		refused_.store(pack(WifiFailureStage::address, {}));
+	} else if (!refusal_reported_.load()) {
+		struct wifi_status silent{};
+		silent.conn_status = WIFI_STATUS_CONN_TIMEOUT;
+		refused_.store(pack(WifiFailureStage::association, silent));
+	}
+	/* A driver may keep retrying after its connect result. Use the
+	 * generic disconnect request to leave the interface quiescent when
+	 * this manager gives up. */
+	(void)net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface_, nullptr, 0);
+	set_state(State::disconnected);
+}
+
+WifiFailures WifiManager::failures() const noexcept
+{
+	return {.lost = unpack(lost_.load()), .refused = unpack(refused_.load())};
 }
 
 Result<> WifiManager::request_disconnect() noexcept
